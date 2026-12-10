@@ -9,7 +9,7 @@ execute:
   warning: false
   message: false
 ---
-
+ 
 This page is a work log, not a second report. Short bullets are welcome. It is separate from the final case study and does not count toward the 750 to 1,000 word range.
 
 ## Starting point
