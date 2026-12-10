@@ -1,0 +1,272 @@
+---
+title: "Analyzing Medical Insurance Costs with Cross-Validation"
+subtitle: "Evaluating how individual characteristics help predict medical insurance charges"
+author: "Bryce Bake, Colin Hunsaker, Ethan Strang"
+date: last-modified
+description: "A regression-based analysis of medical insurance charges using model comparisons and cross-validation."
+---
+
+**Narrative word count: 973**
+
+## The question
+
+Medical insurance charges vary widely, making accurate predictions useful to insurance analysts and actuaries. Understanding which characteristics are most useful for predicting these charges could help insurance professionals develop more informed estimates of expenses. Our research question is: **How well can age, sex, BMI, number of children, smoking status, and geographic region predict individual medical insurance charges?**
+
+We use a dataset obtained from [Kaggle's Medical Insurance Cost Dataset](https://www.kaggle.com/datasets/mosapabdelghany/medical-insurance-cost-dataset/data), containing 1,338 observations, each representing one individual; our response variable is `charges` (US dollars). Our predictors include age, sex, BMI, number of children, smoking status, and region. One limitation is that the dataset does not provide a clearly documented sampling process. Therefore, its results may not represent the broader US population or all insurance policyholders. Our goal is to evaluate predictive relationships, not establish causation.
+
+## What the baseline shows
+
+We begin with a multiple linear regression model using all six predictors: age, sex, BMI, number of children, smoking status, and geographic region. This provides a straightforward starting point for examining how each characteristic is associated with insurance charges while holding other predictors constant. The model is useful because its coefficients are relatively easy to interpret and provide a benchmark for evaluating advanced approaches. We are interested in smoking status, age, and BMI because these characteristics may have important relationships with individual medical costs.
+
+```{r}
+library(tidyverse)
+library(car)
+library(lmtest)
+library(rsample)
+library(patchwork)
+library(scales)
+
+insurance_data <- read.csv("insurance.csv")
+
+baseline_model <- lm(charges ~ age + sex + bmi + children + smoker + region, data = insurance_data)
+resid_baseline <- residuals(baseline_model)
+
+summary(baseline_model)
+confint(baseline_model)
+```
+
+The baseline model explains approximately 75.1% of the variation in medical insurance charges (R² = 0.7509). Holding other predictors constant, smokers have predicted charges about \$23,849 higher than nonsmokers (95% CI: \$23,038 to \$24,659). Each additional year of age is associated with about \$257 higher charges, and each BMI unit with about \$339 higher charges. Sex is not statistically significant (p = 0.693).
+
+```{r}
+# Diagnostic Plots
+par(mfrow = c(2, 2))
+
+# Residuals vs. Fitted Values
+plot(baseline_model, which = 1)
+
+# Normal Q-Q Plot
+plot(baseline_model, which = 2)
+
+# Histogram (AI help to make it beautiful)
+hist(resid_baseline,
+     breaks = 35,
+     probability = TRUE,
+     main = "Histogram of Model Residuals",
+     xlab = "Residuals",
+     ylab = "Density",
+     col = "royalblue",
+     border = "white")
+
+curve(dnorm(x,
+            mean = mean(resid_baseline),
+            sd = sd(resid_baseline)),
+      add = TRUE,
+      lwd = 2)
+
+# Scale Location Plot
+plot(baseline_model, which = 3)
+
+par(mfrow = c(1, 1))
+
+
+# Shapiro-Wilk Test
+shapiro.test(resid_baseline)
+
+#Breusch-Pagan Test
+bptest(baseline_model)
+```
+
+Diagnostic plots showed patterns in the residuals, including right skewness and departures from normality. The Shapiro-Wilk test supported nonnormality, and the Breusch-Pagan test indicated unequal error variance. Patterns involving BMI and smoking status motivated testing an interaction between these predictors. Overall, these diagnostics indicate that the baseline model does not fully capture the structure of the data. The patterns involving BMI and smoking status motivate our investigation of a BMI-by-smoking interaction in the next model.
+
+## Going beyond the baseline
+
+### **1. Does the relationship between BMI and insurance charges depend on smoking status?**
+
+```{r}
+interaction_model <- lm(
+  charges ~ age + sex + bmi * smoker + children + region,
+  data = insurance_data)
+
+summary(interaction_model)
+anova(baseline_model, interaction_model)
+
+par(mfrow = c(1, 2))
+plot(interaction_model, which = 1)
+plot(interaction_model, which = 3)
+par(mfrow = c(1, 1))
+
+bptest(interaction_model)
+```
+
+Because our baseline diagnostic plots suggested that BMI and smoking status might be related to the patterns in our residuals, we investigated a BMI-by-smoking interaction. This allows the relationship between BMI and insurance charges to differ between smokers and nonsmokers. The interaction was highly significant (p \< 0.001), indicating that the relationship between BMI and charges differs between the two groups. For nonsmokers, each additional BMI unit was associated with approximately \$24 higher predicted charges, compared with approximately \$1,467 for smokers. We evaluated the improvement using an ANOVA comparison, which showed that adding the interaction significantly improved model fit (p \< 0.001). The model's R² also increased from 0.751 to 0.841. Finally, the Breusch-Pagan test showed no significant evidence of unequal residual variance in the interaction model (p = 0.343). These results suggest that accounting for the relationship between BMI and smoking status better captures differences in insurance charges.
+
+### **How well does our model predict insurance charges for individuals it hasn't seen before?**
+
+```{r}
+
+set.seed(67)
+
+folds <- vfold_cv(insurance_data, v = 10, repeats = 5)
+
+cv_results <- data.frame(
+  Baseline = numeric(),
+  Interaction = numeric())
+
+for (i in 1:nrow(folds)) {
+  
+  train_data <- analysis(folds$splits[[i]])
+  test_data <- assessment(folds$splits[[i]])
+  
+  baseline_fit <- lm(charges ~ age + sex + bmi + children + smoker + region, data = train_data)
+  interaction_fit <- lm(charges ~ age + sex + bmi * smoker + children + region, data = train_data)
+  
+  baseline_predictions <- predict(baseline_fit, newdata = test_data)
+  interaction_predictions <- predict(interaction_fit, newdata = test_data)
+  
+  baseline_rmse <- sqrt(mean((test_data$charges - baseline_predictions)^2))
+  
+  interaction_rmse <- sqrt(mean((test_data$charges - interaction_predictions)^2))
+  
+  cv_results[i, ] <- c(baseline_rmse, interaction_rmse)
+}
+
+colMeans(cv_results)
+```
+
+We evaluated predictive performance using repeated 10-fold cross-validation, which tested each model on observations not used to fit it. The interaction model had an average RMSE of \$4,838, compared with \$6,070 for the baseline model. This represents an approximately 20.3% reduction in prediction error, suggesting that including the BMI-by-smoking interaction improves the model's ability to predict insurance charges for new individuals.
+
+## A new direction with AI
+
+**The need:** Our regression diagnostics showed that the interaction model improved fit, but it still assumes a linear BMI relationship within each smoking group. We wanted to see whether a more flexible method could improve predictions.
+
+**The extension:** With AI support (Gemini; see the AI-use record), we added an untuned random forest as a comparison. We used 500 trees and evaluated it on the same repeated 10-fold cross-validation splits as the regression models.
+
+```{r}
+library(ranger)
+to_factor <- function(df) df %>% mutate(across(where(is.character), as.factor))
+
+rf_rmse <- numeric(nrow(folds))
+for (i in 1:nrow(folds)) {
+  train_data <- analysis(folds$splits[[i]]) %>% to_factor()
+  test_data  <- assessment(folds$splits[[i]]) %>% to_factor()
+  rf_fit <- ranger(charges ~ age + sex + bmi + children + smoker + region,
+                   data = train_data, num.trees = 500, seed = i)
+  rf_pred <- predict(rf_fit, data = test_data)$predictions
+  rf_rmse[i] <- sqrt(mean((test_data$charges - rf_pred)^2))
+}
+
+cv_compare <- cv_results %>% mutate(RandomForest = rf_rmse)
+colMeans(cv_compare)
+sum(cv_compare$RandomForest < cv_compare$Interaction)   # folds won by the forest
+mean(cv_compare$Interaction - cv_compare$RandomForest)  # mean RMSE gap
+```
+
+**Result:** The random forest's average RMSE was about \$4,666, compared with \$4,838 for the interaction model and \$6,070 for the baseline. This represents a modest 3.6% improvement over the interaction model, or about \$172 per prediction. The forest had lower RMSE in 37 of 50 folds. Its predictions suggest that charges for smokers rise steeply around BMI 30–32 and then level off, while the interaction model continues increasing linearly. Both models show little BMI effect for nonsmokers.
+
+**Independent checks.**
+
+- Both models were scored on identical folds, and our regression RMSEs reproduce the values reported above.
+- We computed RMSE by hand, and our out-of-bag RMSE matched `ranger`'s reported error to within 1e-11. `ranger` only reports out-of-bag error, so this validates our RMSE code, not the cross-validated comparison.
+- We checked the `ranger` defaults against its CRAN documentation.
+- Partial-dependence curves for age and BMI trend upward overall, as expected. They are not strictly monotone, with small dips of about \$300 to \$465 per step, which is typical of trees. For non-smokers, BMI has essentially no effect.
+
+**Limitation.** The forest gives no coefficients or confidence intervals, so the interaction regression is more defensible for explaining effects or filing rates. The forest's small edge suggests a possible plateau in the BMI effect for smokers, which a spline or threshold term could test within a regression framework.
+
+Details are in the [AI-use record](ai-use.qmd).
+
+## What this means
+
+```{r}
+#| label: fig-bmi-smoker
+#| fig-cap: "Relationship between BMI and medical insurance charges by smoking status, with linear trend lines and 95% confidence bands. Higher BMI is strongly associated with higher charges among smokers, but shows almost no slope among nonsmokers."
+#| fig-alt: "Scatterplot of medical insurance charges versus BMI colored by smoking status. Nonsmokers cluster near the bottom with a nearly flat trend line, while smokers show a steep upward trend."
+#| fig-width: 8
+#| fig-height: 5
+
+insurance_data |>
+  mutate(smoker_label = if_else(smoker == "yes", "Smoker", "Nonsmoker")) |>
+  ggplot(aes(x = bmi, y = charges, color = smoker_label, fill = smoker_label)) +
+  geom_point(alpha = 0.45, size = 1.8) +
+  geom_smooth(method = "lm", se = TRUE, linewidth = 1.1, alpha = 0.2) +
+  scale_y_continuous(labels = label_dollar()) +
+  scale_color_manual(values = c("Nonsmoker" = "#0072B2", "Smoker" = "#D55E00")) +
+  scale_fill_manual(values = c("Nonsmoker" = "#0072B2", "Smoker" = "#D55E00")) +
+  labs(
+    title = "Higher BMI Drives Steep Cost Increases Only for Smokers",
+    subtitle = "Estimated increase per BMI unit: ~$24 for nonsmokers vs. ~$1,467 for smokers",
+    x = "Body Mass Index (BMI)",
+    y = "Annual Medical Charges",
+    color = "Smoking Status",
+    fill = "Smoking Status"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "top"
+  )
+```
+
+```{r}
+#| label: fig-cv-comparison
+#| fig-cap: "Out-of-sample prediction error (RMSE) across 50 cross-validation folds (5 repeats of 10-fold CV). Adding the BMI-by-smoking interaction lowers typical prediction error by about 20%, from $6,070 to $4,838."
+#| fig-alt: "Side-by-side boxplots with individual fold points comparing cross-validated RMSE for the Baseline model averaging $6,070 and the Interaction model averaging $4,838."
+#| fig-width: 7.5
+#| fig-height: 4.8
+
+# Once you add an AI extension column to cv_results (e.g., RandomForest),
+# this code will automatically include it in the plot!
+cv_long <- cv_results |>
+  pivot_longer(cols = everything(), names_to = "Model", values_to = "RMSE") |>
+  mutate(Model = factor(Model, levels = colnames(cv_results)))
+
+cv_means <- cv_long |>
+  group_by(Model) |>
+  summarise(mean_rmse = mean(RMSE), .groups = "drop")
+
+ggplot(cv_long, aes(x = Model, y = RMSE, fill = Model)) +
+  geom_boxplot(alpha = 0.65, width = 0.45, outlier.shape = NA) +
+  geom_jitter(width = 0.12, alpha = 0.45, size = 1.6, color = "gray30") +
+  geom_text(
+    data = cv_means,
+    aes(y = mean_rmse, label = paste0("Avg: ", label_dollar(accuracy = 1)(mean_rmse))),
+    vjust = -1.2,
+    fontface = "bold",
+    size = 3.8
+  ) +
+  scale_y_continuous(labels = label_dollar(), expand = expansion(mult = c(0.05, 0.15))) +
+  scale_fill_manual(values = c("#56B4E9", "#009E73", "#E69F00")) +
+  labs(
+    title = "Interaction Model Cuts Out-of-Sample Prediction Error by 20%",
+    subtitle = "Root Mean Squared Error (RMSE) across 50 repeated 10-fold CV test sets",
+    x = NULL,
+    y = "Prediction Error (RMSE)"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "none"
+  )
+```
+
+Age, BMI, and smoking status explain roughly 84% of the variation in medical insurance charges when their interaction is included. Among smokers, each additional BMI unit is associated with approximately \$1,467 higher charges, compared with \$24 among nonsmokers. The interaction model also reduces prediction error by about 20%, to roughly \$4,840. However, this error remains substantial for individual predictions.
+
+Two major limitations apply: roughly 6% of individuals incur bills over \$10,000 above estimates—likely reflecting sudden medical events or chronic conditions absent from the data—and the observational, undocumented Kaggle sample cannot establish cause-and-effect or guarantee population-wide accuracy. A practical next step is adding clinical history, prior claims, and plan details to better anticipate high-cost outliers.
+
+## Data and code
+
+- **Data:** [Medical Cost Personal Datasets](https://www.kaggle.com/datasets/mirichoi0218/insurance), published by Miri Choi on Kaggle. We downloaded the `insurance.csv` file and used it for our analysis. To reproduce the project, download the CSV and place it in the project directory.
+
+- **Repository:** [STAT 330 Health Insurance Project](https://github.com/ethanstrang/STAT_330_Class_Project-Health_Insurance). This repository contains the project code and supporting files.
+
+- **AI-use record:** [AI Use and Verification](ai-use.html)
+
+- **Other sources:**
+
+  - [R Documentation](https://www.r-project.org/), for the statistical computing environment and base R functions.
+  - [tidyverse](https://www.tidyverse.org/), for data manipulation and visualization.
+  - [car](https://cran.r-project.org/package=car), for added-variable plots and regression diagnostics.
+  - [lmtest](https://cran.r-project.org/package=lmtest), for regression diagnostic tests, including the Breusch-Pagan test.
+  - [rsample](https://rsample.tidymodels.org/), for repeated cross-validation and creating training and testing samples.
+  - [patchwork](https://patchwork.data-imaginist.com/), for combining plots.
+  - [scales](https://scales.r-lib.org/), for formatting plot labels and scales.
+  - STAT 330 course lectures and materials, for the regression methods and model evaluation techniques used in the analysis.
